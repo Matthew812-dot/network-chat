@@ -28,7 +28,7 @@ try
     await new TcpChatServer(room, listener).RunAsync(shutdown.Token);
     return 0;
 }
-catch (Exception exception) when (exception is IOException or SocketException or UnauthorizedAccessException or JsonException)
+catch (Exception exception) when (exception is IOException or SocketException or UnauthorizedAccessException or JsonException or InvalidDataException)
 {
     Console.Error.WriteLine($"Ошибка сервера: {exception.Message}");
     return 1;

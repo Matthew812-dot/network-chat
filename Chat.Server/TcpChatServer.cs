@@ -63,7 +63,7 @@ internal sealed class TcpChatServer(ChatRoom room, TcpListener listener)
                 lifetime.Cancel();
                 await Task.WhenAll(reader, writer);
             }
-            catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException)
+            catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or InvalidDataException)
             {
                 if (!lifetime.IsCancellationRequested && exception is not OperationCanceledException)
                     Console.Error.WriteLine($"Соединение закрыто: {exception.Message}");
