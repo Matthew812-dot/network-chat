@@ -4,11 +4,16 @@ using Chat.Protocol;
 namespace Chat.Client;
 
 /// <summary>
-/// Небольшой диалог для правки текста сообщения. Проверка длины — та же, что у сервера.
+/// Диалог правки сообщения в той же системе, что и основное окно.
 /// </summary>
 internal sealed class EditMessageForm : Form
 {
-    private readonly TextBox input;
+    private readonly Label caption;
+    private readonly FieldBox editor;
+    private readonly Label errorLabel;
+    private readonly Label hint;
+    private readonly FlatButton save;
+    private readonly FlatButton cancel;
 
     public EditMessageForm(string text)
     {
@@ -18,57 +23,64 @@ internal sealed class EditMessageForm : Form
         MinimizeBox = false;
         MaximizeBox = false;
         ShowInTaskbar = false;
-        ClientSize = new Size(480, 240);
+        ClientSize = new Size(540, 320);
         AutoScaleMode = AutoScaleMode.Font;
         AutoScaleDimensions = new SizeF(7F, 15F);
+        BackColor = Theme.Canvas;
 
-        input = new TextBox
+        caption = new Label
         {
-            Name = "editInput",
-            Multiline = true,
-            ScrollBars = ScrollBars.Vertical,
-            Dock = DockStyle.Fill,
-            MaxLength = Wire.MaxTextLength,
-            Text = text,
-            Font = new Font("Segoe UI", 10F)
+            Name = "labelEditCaption",
+            AutoSize = true,
+            Font = Theme.SmallStrong,
+            ForeColor = Theme.InkMuted,
+            Text = "Текст сообщения"
         };
 
-        var body = new Panel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12, 12, 12, 0)
-        };
-        body.Controls.Add(input);
+        editor = new FieldBox(multiline: true) { Name = "fieldEdit" };
+        editor.Input.Name = "editInput";
+        editor.Input.MaxLength = Wire.MaxTextLength;
+        editor.Input.Text = text;
 
-        var buttons = new FlowLayoutPanel
+        errorLabel = new Label
         {
-            Dock = DockStyle.Bottom,
-            FlowDirection = FlowDirection.RightToLeft,
-            Height = 48,
-            Padding = new Padding(0, 8, 0, 0)
+            Name = "labelEditError",
+            AutoSize = true,
+            Font = Theme.Small,
+            ForeColor = Theme.Danger,
+            Text = string.Empty
         };
 
-        var save = new Button { Name = "btnSaveEdit", Text = "Сохранить", Size = new Size(110, 30) };
-        var cancel = new Button
+        hint = new Label
+        {
+            Name = "labelEditHint",
+            AutoSize = true,
+            Font = Theme.Small,
+            ForeColor = Theme.InkFaint,
+            Text = "Shift+Enter переносит строку"
+        };
+
+        save = new FlatButton
+        {
+            Name = "btnSaveEdit",
+            Text = "Сохранить",
+            Kind = ButtonKind.Primary
+        };
+
+        cancel = new FlatButton
         {
             Name = "btnCancelEdit",
             Text = "Отмена",
-            Size = new Size(90, 30),
+            Kind = ButtonKind.Ghost,
             DialogResult = DialogResult.Cancel
         };
-        buttons.Controls.Add(save);
-        buttons.Controls.Add(cancel);
 
         save.Click += (_, _) =>
         {
-            if (!ChatRules.IsValidText(input.Text))
+            if (!ChatRules.IsValidText(editor.Input.Text))
             {
-                MessageBox.Show(
-                    this,
-                    $"Введите текст длиной до {Wire.MaxTextLength} символов.",
-                    "Проверка",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
+                errorLabel.Text = $"Введите текст длиной до {Wire.MaxTextLength} символов.";
+                editor.Input.Focus();
                 return;
             }
 
@@ -78,9 +90,34 @@ internal sealed class EditMessageForm : Form
         AcceptButton = save;
         CancelButton = cancel;
 
-        Controls.Add(body);
-        Controls.Add(buttons);
+        Controls.Add(caption);
+        Controls.Add(editor);
+        Controls.Add(errorLabel);
+        Controls.Add(hint);
+        Controls.Add(save);
+        Controls.Add(cancel);
     }
 
-    public string MessageText => input.Text;
+    public string MessageText => editor.Input.Text;
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+
+        if (editor is null || errorLabel is null || caption is null || hint is null || save is null || cancel is null)
+            return;
+
+        const int pad = 20;
+        const int buttonHeight = 38;
+        int width = Math.Max(120, ClientSize.Width - pad * 2);
+        int height = Math.Max(80, ClientSize.Height - 38 - 110);
+
+        caption.Location = new Point(pad, 16);
+        editor.SetBounds(pad, 38, width, height);
+        errorLabel.Location = new Point(pad, 38 + height + 6);
+        hint.Location = new Point(pad, 38 + height + 32);
+
+        save.SetBounds(ClientSize.Width - pad - 132, ClientSize.Height - pad - buttonHeight, 132, buttonHeight);
+        cancel.SetBounds(save.Left - 10 - 112, save.Top, 112, buttonHeight);
+    }
 }
