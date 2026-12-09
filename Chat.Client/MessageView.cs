@@ -4,62 +4,76 @@ using Chat.Protocol;
 namespace Chat.Client;
 
 /// <summary>
-/// Одно сообщение переписки: заголовок, текст и необязательная миниатюра.
-/// Кнопки правки и удаления показываются только для сообщений, которые сервер разрешил менять.
+/// Сообщение переписки: слева аватар и карточка у собеседников, справа карточка у своих.
+/// Карточка, аватар и подсветка упоминания рисуются вручную, текст и картинка — дочерние контролы.
 /// </summary>
 internal sealed class MessageView : UserControl
 {
-    private const int RowHeight = 24;
+    private const int AvatarSize = 32;
+    private const int AvatarGap = 10;
+    private const int Inset = 12;
+    private const int MetaHeight = 18;
+    private const int MentionBarWidth = 3;
 
-    private static readonly Font ActionFont = new("Segoe UI", 8.25F);
-    private static readonly Color OwnBackground = Color.FromArgb(232, 242, 255);
-    private static readonly Color OtherBackground = Color.FromArgb(248, 248, 248);
-    private static readonly Color MentionBackground = Color.FromArgb(255, 236, 170);
-    private static readonly Color TextColor = Color.FromArgb(25, 25, 25);
-    private static readonly Color ErrorColor = Color.Firebrick;
-
-    private readonly Label header;
+    private readonly Label author;
+    private readonly Label meta;
     private readonly Label body;
     private readonly PictureBox preview;
     private readonly FlowLayoutPanel actions;
     private readonly Button editButton;
     private readonly Button deleteButton;
     private readonly Button saveButton;
-    private readonly Font headerFont;
-    private readonly Font bodyFont;
-    private readonly Font mentionFont;
 
+    private ChatMessage? message;
+    private bool own;
+    private bool canModify;
+    private bool mentioned;
     private Image? thumbnail;
-    private bool suppressingLayout;
+    private Rectangle cardRect;
+    private Color cardColor = Theme.OtherCard;
+    private bool laying;
 
     public MessageView(Guid id, Action<Guid> edit, Action<Guid> delete, Action<Guid> save)
     {
         SuspendLayout();
 
+        SetStyle(
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw,
+            true);
+
         AutoScaleMode = AutoScaleMode.None;
-        Margin = new Padding(0, 0, 0, 8);
-        Padding = new Padding(10, 6, 10, 8);
-        BackColor = OtherBackground;
-        BorderStyle = BorderStyle.FixedSingle;
+        BackColor = Theme.Surface;
+        Margin = new Padding(0, 0, 0, 4);
+        Padding = new Padding(4, 4, 4, 4);
 
-        headerFont = new Font(Font.FontFamily, 8.25F, FontStyle.Bold);
-        bodyFont = new Font(Font.FontFamily, 10F);
-        mentionFont = new Font(Font.FontFamily, 10F, FontStyle.Bold);
-
-        header = new Label
+        author = new Label
         {
             Name = "messageHeader",
-            AutoSize = true,
-            Font = headerFont,
-            ForeColor = Color.FromArgb(95, 95, 95),
+            AutoSize = false,
+            AutoEllipsis = true,
+            Font = Theme.Name,
+            ForeColor = Theme.Ink,
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false
+        };
+        meta = new Label
+        {
+            Name = "messageTime",
+            AutoSize = false,
+            Font = Theme.Small,
+            ForeColor = Theme.InkFaint,
+            TextAlign = ContentAlignment.MiddleRight,
             UseMnemonic = false
         };
         body = new Label
         {
             Name = "messageText",
             AutoSize = false,
-            Font = bodyFont,
-            ForeColor = TextColor,
+            Font = Theme.Message,
+            ForeColor = Theme.Ink,
             UseMnemonic = false
         };
         preview = new PictureBox
@@ -67,8 +81,7 @@ internal sealed class MessageView : UserControl
             Name = "messageImage",
             SizeMode = PictureBoxSizeMode.Zoom,
             Visible = false,
-            BackColor = Color.FromArgb(235, 235, 235),
-            BorderStyle = BorderStyle.FixedSingle
+            TabStop = false
         };
 
         editButton = CreateAction("Изменить");
@@ -85,7 +98,8 @@ internal sealed class MessageView : UserControl
             WrapContents = false,
             FlowDirection = FlowDirection.LeftToRight,
             Margin = new Padding(0),
-            Padding = new Padding(0)
+            Padding = new Padding(0),
+            BackColor = Theme.OtherCard
         };
         actions.Controls.Add(editButton);
         actions.Controls.Add(saveButton);
@@ -93,35 +107,39 @@ internal sealed class MessageView : UserControl
 
         Controls.Add(preview);
         Controls.Add(body);
-        Controls.Add(header);
+        Controls.Add(meta);
+        Controls.Add(author);
         Controls.Add(actions);
 
-        MinimumSize = new Size(160, 40);
         ResumeLayout(false);
     }
 
-    public ChatMessage? Message { get; private set; }
+    public ChatMessage? Message => message;
 
-    public bool CanModify { get; private set; }
+    public bool CanModify => canModify;
 
     public void ShowMessage(ChatMessage message, bool canModify, bool mentioned, bool own)
     {
-        Message = message;
-        CanModify = canModify;
+        this.message = message;
+        this.canModify = canModify;
+        this.mentioned = mentioned;
+        this.own = own;
 
-        string headerText = $"{message.Sender} · {message.SentAt.ToLocalTime():dd.MM.yyyy HH:mm}";
+        cardColor = mentioned ? Theme.MentionCard : own ? Theme.OwnCard : Theme.OtherCard;
+
+        author.Text = message.Sender;
+        author.ForeColor = mentioned ? Theme.MentionText : Theme.Ink;
+
+        string time = message.SentAt.ToLocalTime().ToString("HH:mm");
         if (message.EditedAt is { } editedAt)
-            headerText += $" · изменено {editedAt.ToLocalTime():HH:mm}";
-        header.Text = headerText;
-
-        BackColor = own ? OwnBackground : OtherBackground;
+            time += $"  (изменено {editedAt.ToLocalTime():HH:mm})";
+        meta.Text = time;
+        meta.ForeColor = mentioned ? Color.FromArgb(0x8A, 0x6E, 0x2A) : Theme.InkFaint;
 
         bool hasText = !string.IsNullOrWhiteSpace(message.Text);
         body.Visible = hasText;
         body.Text = message.Text ?? string.Empty;
-        body.ForeColor = TextColor;
-        body.Font = mentioned ? mentionFont : bodyFont;
-        body.BackColor = mentioned ? MentionBackground : Color.Transparent;
+        body.ForeColor = mentioned ? Theme.MentionText : Theme.Ink;
 
         if (message.Image is null)
             ClearThumbnail();
@@ -129,7 +147,10 @@ internal sealed class MessageView : UserControl
         editButton.Visible = canModify && hasText;
         deleteButton.Visible = canModify;
         saveButton.Visible = message.Image is not null;
+
+        ApplySurfaceColors();
         LayoutContent();
+        Invalidate();
     }
 
     public void SetThumbnail(Image image)
@@ -139,17 +160,18 @@ internal sealed class MessageView : UserControl
         preview.Image = image;
         preview.Visible = true;
         LayoutContent();
+        Invalidate();
     }
 
     public void ShowImageError()
     {
         ClearThumbnail();
         body.Visible = true;
-        body.Font = bodyFont;
-        body.BackColor = Color.Transparent;
-        body.ForeColor = ErrorColor;
+        body.ForeColor = Theme.Danger;
         body.Text = "Не удалось отобразить изображение.";
+        ApplySurfaceColors();
         LayoutContent();
+        Invalidate();
     }
 
     private void ClearThumbnail()
@@ -160,23 +182,57 @@ internal sealed class MessageView : UserControl
         thumbnail = null;
     }
 
+    private void ApplySurfaceColors()
+    {
+        author.BackColor = cardColor;
+        meta.BackColor = cardColor;
+        body.BackColor = cardColor;
+        preview.BackColor = cardColor;
+        actions.BackColor = cardColor;
+        BackColor = Theme.Surface;
+    }
+
     private static Button CreateAction(string text)
     {
-        var button = new Button
+        var button = new FlatButton
         {
             Name = "action" + text,
             Text = text,
+            Kind = ButtonKind.Quiet,
+            Font = Theme.Small,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlatStyle = FlatStyle.Flat,
-            Font = ActionFont,
-            ForeColor = Color.FromArgb(0, 90, 158),
-            Margin = new Padding(0, 0, 10, 0),
-            Padding = new Padding(0),
+            Padding = new Padding(6, 2, 6, 2),
+            Margin = new Padding(0, 0, 4, 0),
             TabStop = false
         };
-        button.FlatAppearance.BorderSize = 0;
         return button;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+
+        if (cardRect.Width <= 0 || cardRect.Height <= 0)
+            return;
+
+        Draw.Setup(e.Graphics);
+
+        Color line = mentioned ? Theme.MentionCardLine : own ? Theme.OwnCardLine : Theme.OtherCardLine;
+        Draw.FillRounded(e.Graphics, cardRect, Theme.RadiusCard, cardColor);
+        Draw.StrokeRounded(e.Graphics, cardRect, Theme.RadiusCard, line);
+
+        if (mentioned)
+        {
+            var bar = new Rectangle(cardRect.X + 1, cardRect.Y + 10, MentionBarWidth, cardRect.Height - 20);
+            Draw.FillRounded(e.Graphics, bar, 2, Theme.MentionBar);
+        }
+
+        if (!own)
+        {
+            var avatar = new Rectangle(Padding.Left, cardRect.Y, AvatarSize, AvatarSize);
+            Draw.DrawInitials(e.Graphics, avatar, author.Text, Theme.Initials, Theme.AvatarColor(author.Text));
+        }
     }
 
     protected override void OnResize(EventArgs e)
@@ -187,48 +243,88 @@ internal sealed class MessageView : UserControl
 
     private void LayoutContent()
     {
-        // OnResize приходит и во время конструктора, когда дочерних контролов ещё нет.
-        if (suppressingLayout || IsDisposed || actions is null || header is null || body is null || preview is null)
+        if (laying || IsDisposed || body is null || author is null || meta is null || preview is null || actions is null)
             return;
 
-        suppressingLayout = true;
+        laying = true;
         try
         {
-            int width = Math.Max(120, ClientSize.Width - Padding.Horizontal);
-            int y = Padding.Top;
+            int rowWidth = Math.Max(160, ClientSize.Width - Padding.Horizontal);
+            int maxCard = Math.Max(200, (int)(rowWidth * 0.76));
+            int contentLeft = mentioned ? Inset + MentionBarWidth + 2 : Inset;
 
-            Size actionSize = actions.GetPreferredSize(Size.Empty);
-            int actionsWidth = Math.Min(actionSize.Width, Math.Max(0, width / 2));
-            actions.SetBounds(Padding.Left + width - actionsWidth, y, actionsWidth, RowHeight);
+            Size metaSize = TextRenderer.MeasureText(meta.Text, meta.Font);
+            int metaWidth = Math.Min(metaSize.Width + 2, maxCard / 2);
+            int innerWidth = Math.Max(80, maxCard - contentLeft - Inset);
 
-            header.MaximumSize = new Size(Math.Max(80, width - actionsWidth - 10), 0);
-            header.Location = new Point(Padding.Left, y + 2);
-            int headerHeight = Math.Max(RowHeight, header.PreferredSize.Height);
-            y += headerHeight + 2;
-
-            if (body.Visible)
-            {
-                Size textSize = TextRenderer.MeasureText(
+            bool hasText = body.Visible && !string.IsNullOrEmpty(body.Text);
+            Size textSize = hasText
+                ? TextRenderer.MeasureText(
                     body.Text,
                     body.Font,
-                    new Size(width, int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-                int textHeight = Math.Max(textSize.Height, body.Font.Height) + 6;
-                body.SetBounds(Padding.Left, y, width, textHeight);
-                y += textHeight + 2;
-            }
+                    new Size(innerWidth, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl)
+                : Size.Empty;
 
-            if (preview.Visible && thumbnail is not null)
+            int imageWidth = preview.Visible && thumbnail is not null ? thumbnail.Width : 0;
+            int imageHeight = preview.Visible && thumbnail is not null ? thumbnail.Height : 0;
+
+            int contentWidth = Math.Max(textSize.Width, imageWidth);
+            int cardWidth = Math.Min(maxCard, Math.Max(contentWidth, 132) + contentLeft + Inset);
+
+            int actionsHeight = 0;
+            int actionsWidth = 0;
+            if (editButton.Visible || deleteButton.Visible || saveButton.Visible)
             {
-                preview.SetBounds(Padding.Left, y, Math.Min(thumbnail.Width, width), thumbnail.Height);
-                y += thumbnail.Height + 4;
+                Size actionSize = actions.GetPreferredSize(Size.Empty);
+                actionsWidth = actionSize.Width;
+                actionsHeight = actionSize.Height;
+
+                // Карточка обязана вместить строку действий, иначе кнопки вылезают за скругление.
+                cardWidth = Math.Min(maxCard, Math.Max(cardWidth, actionsWidth + contentLeft + Inset));
             }
 
-            Height = y + Padding.Bottom;
+            innerWidth = Math.Max(80, cardWidth - contentLeft - Inset);
+
+            int height = Inset + MetaHeight;
+            if (hasText)
+                height += 2 + textSize.Height;
+            if (imageHeight > 0)
+                height += 8 + imageHeight;
+            if (actionsHeight > 0)
+                height += 4 + actionsHeight;
+            height += Inset;
+
+            int cardX = own
+                ? Padding.Left + rowWidth - cardWidth
+                : Padding.Left + AvatarSize + AvatarGap;
+            cardRect = new Rectangle(cardX, Padding.Top, cardWidth, height);
+
+            author.SetBounds(cardRect.X + contentLeft, cardRect.Y + Inset - 1, Math.Max(40, innerWidth - metaWidth), MetaHeight);
+            meta.SetBounds(cardRect.Right - Inset - metaWidth, cardRect.Y + Inset - 1, metaWidth, MetaHeight);
+
+            int y = cardRect.Y + Inset + MetaHeight + 2;
+            if (hasText)
+            {
+                body.SetBounds(cardRect.X + contentLeft, y, innerWidth, textSize.Height + 2);
+                y += textSize.Height + 2;
+            }
+
+            if (imageHeight > 0)
+            {
+                int width = Math.Min(imageWidth, innerWidth);
+                preview.SetBounds(cardRect.X + contentLeft, y + 8, width, imageHeight);
+                y += 8 + imageHeight;
+            }
+
+            if (actionsHeight > 0)
+                actions.SetBounds(cardRect.Right - Inset - actionsWidth, cardRect.Bottom - Inset - actionsHeight, actionsWidth, actionsHeight);
+
+            Height = cardRect.Bottom + Padding.Bottom;
         }
         finally
         {
-            suppressingLayout = false;
+            laying = false;
         }
     }
 
@@ -239,9 +335,6 @@ internal sealed class MessageView : UserControl
             preview.Image = null;
             thumbnail?.Dispose();
             thumbnail = null;
-            headerFont.Dispose();
-            bodyFont.Dispose();
-            mentionFont.Dispose();
         }
 
         base.Dispose(disposing);
