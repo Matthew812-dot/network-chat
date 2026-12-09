@@ -9,7 +9,7 @@ namespace Chat.Client;
 
 public partial class Form1 : Form
 {
-    private static readonly Size ThumbnailLimit = new(280, 190);
+    private static readonly Size ThumbnailLimit = new(300, 210);
 
     private readonly IChatClient client;
     private readonly Dictionary<Guid, MessageView> messageViews = [];
@@ -21,21 +21,24 @@ public partial class Form1 : Form
     private bool disconnecting;
     private bool closing;
     private bool refreshingScrollbars;
+    private bool scrollQueued;
 
     public Form1(IChatClient client)
     {
         this.client = client;
+
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
         InitializeComponent();
 
         // Подписка до первого подключения: серверные события приходят из фонового потока.
         client.Received += OnReceived;
         UpdateControls();
+        UpdateEmptyState();
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        split.SplitterDistance = Math.Max(split.Panel1MinSize, split.Width - 210);
         textBoxNick.Focus();
     }
 
@@ -93,11 +96,13 @@ public partial class Form1 : Form
         {
             case Connected joined:
                 userName = joined.UserName;
+                listUsers.Self = userName;
+                listUsers.Invalidate();
                 ClearConversation();
                 listUsers.Items.Clear();
-                groupUsers.Text = "Участники";
+                labelUsersCount.Text = "0";
                 connected = true;
-                SetStatus($"Подключено как {userName}.");
+                SetStatus($"Подключено как {userName}", StatusKind.Ok);
                 UpdateControls();
                 textBoxInput.Focus();
                 break;
@@ -105,15 +110,16 @@ public partial class Form1 : Form
             case Disconnected gone:
                 connected = false;
                 listUsers.Items.Clear();
-                groupUsers.Text = "Участники";
+                listUsers.Self = "";
+                labelUsersCount.Text = "0";
                 UpdateControls();
                 if (gone.Reason is null)
                 {
-                    SetStatus("Вы отключились от сервера.");
+                    SetStatus("Вы отключились", StatusKind.Idle);
                 }
                 else
                 {
-                    SetStatus("Соединение потеряно.");
+                    SetStatus("Соединение потеряно", StatusKind.Bad);
                     AddNotice(gone.Reason, error: true);
                 }
 
@@ -144,7 +150,7 @@ public partial class Form1 : Form
                     listUsers.EndUpdate();
                 }
 
-                groupUsers.Text = $"Участники ({users.Users.Count})";
+                labelUsersCount.Text = users.Users.Count.ToString();
                 break;
 
             case SystemMessage system:
@@ -152,7 +158,7 @@ public partial class Form1 : Form
                 break;
 
             case ChatError error:
-                SetStatus(error.Text);
+                SetStatus(error.Text, StatusKind.Bad);
                 AddNotice($"Сервер: {error.Text}", error: true);
                 break;
         }
@@ -168,6 +174,8 @@ public partial class Form1 : Form
         view.Width = MessageWidth();
         messageViews[message.Id] = view;
         flowMessages.Controls.Add(view);
+        AlignConversation();
+        UpdateEmptyState();
 
         if (message.Image is { } image)
             _ = LoadThumbnailAsync(view, image);
@@ -182,6 +190,8 @@ public partial class Form1 : Form
 
         flowMessages.Controls.Remove(view);
         view.Dispose();
+        AlignConversation();
+        UpdateEmptyState();
     }
 
     private void ClearConversation()
@@ -201,6 +211,8 @@ public partial class Form1 : Form
         }
 
         notices.Clear();
+        AlignConversation();
+        UpdateEmptyState();
     }
 
     private void AddNotice(string text, bool error, DateTimeOffset timestamp = default)
@@ -208,29 +220,91 @@ public partial class Form1 : Form
         var label = new Label
         {
             Name = "notice",
-            AutoSize = true,
-            MaximumSize = new Size(MessageWidth(), 0),
-            Text = timestamp == default ? text : $"{timestamp.ToLocalTime():HH:mm} · {text}",
-            ForeColor = error ? Color.Firebrick : Color.DimGray,
-            Margin = new Padding(0, 2, 0, 8),
-            UseMnemonic = false
+            AutoSize = false,
+            Width = MessageWidth(),
+            Height = 24,
+            Font = Theme.Small,
+            ForeColor = error ? Theme.Danger : Theme.InkFaint,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(0, 2, 0, 6),
+            UseMnemonic = false,
+            Text = timestamp == default ? text : $"{timestamp.ToLocalTime():HH:mm}  {text}"
         };
 
         notices.Add(label);
         flowMessages.Controls.Add(label);
+        AlignConversation();
+        UpdateEmptyState();
         ScrollToEnd();
+    }
+
+    private void UpdateEmptyState()
+    {
+        bool empty = messageViews.Count == 0 && notices.Count == 0;
+        if (emptyState.Visible == empty)
+            return;
+
+        emptyState.Visible = empty;
+        if (empty)
+        {
+            emptyState.Width = MessageWidth();
+            emptyState.Height = 32;
+        }
+
+        AlignConversation();
+    }
+
+    // Короткая переписка прижимается к композеру, как в мессенджере; пустой экран держит текст по центру.
+    private void AlignConversation()
+    {
+        if (!flowMessages.IsHandleCreated)
+            return;
+
+        int content = 0;
+        foreach (Control control in flowMessages.Controls)
+        {
+            if (control.Visible)
+                content += control.Height + control.Margin.Vertical;
+        }
+
+        int available = flowMessages.ClientSize.Height;
+        int spacer = emptyState.Visible
+            ? Math.Max(0, (available - content) / 2)
+            : Math.Max(0, available - content - 4);
+
+        if (Math.Abs(flowMessages.Padding.Top - spacer) > 1)
+            flowMessages.Padding = new Padding(0, spacer, 2, 2);
     }
 
     private void flowMessages_Resize(object? sender, EventArgs e)
     {
+        int previousOffset = -flowMessages.AutoScrollPosition.Y;
+        int previousMax = Math.Max(0, flowMessages.VerticalScroll.Maximum - flowMessages.ClientSize.Height);
+        bool wasAtBottom = previousOffset >= previousMax - 8;
+
         int width = MessageWidth();
         foreach (MessageView view in messageViews.Values)
             view.Width = width;
 
         foreach (Control notice in notices)
-            notice.MaximumSize = new Size(width, 0);
+        {
+            notice.Width = width;
+            notice.Height = 24;
+        }
 
+        if (emptyState.Visible)
+        {
+            emptyState.Width = width;
+            emptyState.Height = 32;
+        }
+
+        AlignConversation();
         HideStaleHorizontalScrollbar();
+
+        if (wasAtBottom)
+            ScrollToEnd();
+        else if (previousOffset > 0)
+            flowMessages.AutoScrollPosition = new Point(0, previousOffset);
     }
 
     // FlowLayoutPanel иногда оставляет горизонтальную полосу после появления вертикальной.
@@ -252,17 +326,60 @@ public partial class Form1 : Form
     }
 
     private int MessageWidth() =>
-        Math.Max(220, flowMessages.ClientSize.Width - flowMessages.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 12);
+        Math.Max(220, flowMessages.ClientSize.Width - flowMessages.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 8);
 
     private void ScrollToEnd()
     {
-        if (flowMessages.Controls.Count == 0)
+        if (scrollQueued || !IsHandleCreated)
+            return;
+
+        scrollQueued = true;
+        BeginInvoke(new Action(() =>
+        {
+            scrollQueued = false;
+            ScrollConversationToEnd();
+        }));
+    }
+
+    private void ScrollConversationToEnd()
+    {
+        if (flowMessages.Controls.Count == 0 || flowMessages.IsDisposed)
             return;
 
         flowMessages.PerformLayout();
         HideStaleHorizontalScrollbar();
-        flowMessages.ScrollControlIntoView(flowMessages.Controls[^1]);
+        flowMessages.PerformLayout();
+
+        // Опираемся на реальные границы последнего контрола: они уже учитывают текущую прокрутку.
+        Control? last = null;
+        foreach (Control control in flowMessages.Controls)
+        {
+            if (control.Visible)
+                last = control;
+        }
+
+        if (last is null)
+            return;
+
+        int currentOffset = -flowMessages.AutoScrollPosition.Y;
+        int overflow = last.Bottom + last.Margin.Bottom + flowMessages.Padding.Bottom - flowMessages.ClientSize.Height;
+        int target = currentOffset + overflow;
+
+        if (target <= 0)
+            return;
+
+        flowMessages.AutoScrollPosition = new Point(0, target);
+
+        // Если диапазон прокрутки ещё не пересчитан, досылаем позицию нативным сообщением.
+        if (flowMessages.AutoScrollPosition.Y == 0)
+            SendMessage(flowMessages.Handle, WmVerticalScroll, (IntPtr)ScrollBottom, IntPtr.Zero);
     }
+
+    private const int WmVerticalScroll = 0x0115;
+    private const int ScrollBottom = 7;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
 
     private async Task LoadThumbnailAsync(MessageView view, ChatImage image)
     {
@@ -285,10 +402,16 @@ public partial class Form1 : Form
         if (thumbnail is null)
         {
             view.ShowImageError();
+            AlignConversation();
+            ScrollToEnd();
             return;
         }
 
         view.SetThumbnail(thumbnail);
+
+        // Миниатюра меняет высоту карточки — пересчитываем выравнивание и прокрутку.
+        AlignConversation();
+        ScrollToEnd();
     }
 
     private static Image CreateThumbnail(byte[] content)
@@ -360,11 +483,11 @@ public partial class Form1 : Form
         try
         {
             File.WriteAllBytes(dialog.FileName, image.Content);
-            SetStatus($"Изображение сохранено: {dialog.FileName}");
+            SetStatus($"Изображение сохранено: {Path.GetFileName(dialog.FileName)}", StatusKind.Idle);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            SetStatus("Не удалось сохранить файл: " + exception.Message);
+            SetStatus("Не удалось сохранить файл: " + exception.Message, StatusKind.Bad);
         }
     }
 
@@ -376,14 +499,14 @@ public partial class Form1 : Form
         string address = textBoxIp.Text.Trim();
         if (!IPAddress.TryParse(address, out _))
         {
-            SetStatus("Введите IPv4-адрес сервера.");
+            SetStatus("Введите IPv4-адрес сервера", StatusKind.Bad);
             textBoxIp.Focus();
             return;
         }
 
         if (!int.TryParse(textBoxPort.Text.Trim(), out int port) || port is < 1 or > 65535)
         {
-            SetStatus("Порт должен быть от 1 до 65535.");
+            SetStatus("Порт от 1 до 65535", StatusKind.Bad);
             textBoxPort.Focus();
             return;
         }
@@ -391,29 +514,28 @@ public partial class Form1 : Form
         string name = textBoxNick.Text.Trim();
         if (name.Length == 0)
         {
-            SetStatus("Введите ник.");
+            SetStatus("Введите ник", StatusKind.Bad);
             textBoxNick.Focus();
             return;
         }
 
         if (name.Length > 32)
         {
-            SetStatus("Ник длиннее 32 символов.");
+            SetStatus("Ник длиннее 32 символов", StatusKind.Bad);
             textBoxNick.Focus();
             return;
         }
 
         connecting = true;
         UpdateControls();
-        SetStatus("Подключение…");
+        SetStatus("Подключение…", StatusKind.Warn);
         try
         {
             await client.ConnectAsync(address, port, name);
         }
         catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException or TimeoutException or SocketException)
         {
-            SetStatus(exception.Message);
-            AddNotice(exception.Message, error: true);
+            SetStatus(exception.Message, StatusKind.Bad);
         }
         finally
         {
@@ -435,7 +557,7 @@ public partial class Form1 : Form
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException)
         {
-            SetStatus(exception.Message);
+            SetStatus(exception.Message, StatusKind.Bad);
         }
         finally
         {
@@ -452,7 +574,7 @@ public partial class Form1 : Form
         string text = textBoxInput.Text;
         if (!ChatRules.IsValidText(text))
         {
-            SetStatus($"Введите текст длиной до {Wire.MaxTextLength} символов.");
+            SetStatus($"Введите текст до {Wire.MaxTextLength} символов", StatusKind.Bad);
             textBoxInput.Focus();
             return;
         }
@@ -475,7 +597,7 @@ public partial class Form1 : Form
             IOException or InvalidOperationException or ArgumentException or
             TimeoutException or ObjectDisposedException or SocketException)
         {
-            SetStatus(exception.Message);
+            SetStatus(exception.Message, StatusKind.Bad);
             AddNotice(exception.Message, error: true);
             return false;
         }
@@ -514,7 +636,7 @@ public partial class Form1 : Form
         {
             if (new FileInfo(path).Length > Wire.MaxImageBytes)
             {
-                SetStatus($"Файл больше {Wire.MaxImageBytes / (1024 * 1024)} МБ.");
+                SetStatus($"Файл больше {Wire.MaxImageBytes / (1024 * 1024)} МБ", StatusKind.Bad);
                 return;
             }
 
@@ -522,14 +644,14 @@ public partial class Form1 : Form
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            SetStatus("Не удалось прочитать файл: " + exception.Message);
+            SetStatus("Не удалось прочитать файл: " + exception.Message, StatusKind.Bad);
             return;
         }
 
-        var image = new ChatImage(Path.GetFileName(path), content);
+        var image = new ChatImage(System.IO.Path.GetFileName(path), content);
         if (!ChatRules.IsValidImage(image))
         {
-            SetStatus("Поддерживаются PNG и JPEG размером до 5 МБ.");
+            SetStatus("Поддерживаются PNG и JPEG до 5 МБ", StatusKind.Bad);
             return;
         }
 
@@ -540,9 +662,9 @@ public partial class Form1 : Form
     {
         bool idle = !connected && !connecting;
 
-        textBoxIp.Enabled = idle;
-        textBoxPort.Enabled = idle;
-        textBoxNick.Enabled = idle;
+        fieldIp.Enabled = idle;
+        fieldPort.Enabled = idle;
+        fieldNick.Enabled = idle;
         btnConnect.Enabled = idle;
         btnDisconnect.Enabled = connected && !disconnecting;
         textBoxInput.Enabled = connected;
@@ -555,5 +677,5 @@ public partial class Form1 : Form
     private bool IsOwn(ChatMessage message) =>
         userName.Length > 0 && string.Equals(message.Sender, userName, StringComparison.OrdinalIgnoreCase);
 
-    private void SetStatus(string text) => labelStatus.Text = text;
+    private void SetStatus(string text, StatusKind kind) => chipStatus.SetStatus(text, kind);
 }
